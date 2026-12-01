@@ -1,6 +1,6 @@
 """API compatible with the existing frontend. Unvalidated inference/payment fail closed."""
 from contextlib import contextmanager
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -32,6 +32,8 @@ DUMMY_HASH = HASHER.hash(secrets.token_urlsafe(32))
 MODELS = ("LightGBM", "LSTM", "GRU", "Ensemble")
 MODEL_TOKEN_COST = {"LightGBM": 2, "LSTM": 2, "GRU": 2, "Ensemble": 5}
 GOLD_SPOT_URL = "https://api.gold-api.com/price/XAU"
+GOLD_SPOT_BACKUP_URL = "https://data-asg.goldprice.org/dbXRates/USD"
+_spot_headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 (compatible; LaBanVang/1.0)"}
 _spot_cache = {"value": None, "expires": 0.0}
 SAFE = {400: "INVALID_REQUEST", 401: "AUTH_REQUIRED", 402: "INSUFFICIENT_TOKENS",
         403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 422: "INVALID_INPUT",
@@ -48,7 +50,7 @@ def spot_quote():
     if _spot_cache["value"] is not None and now_ts < _spot_cache["expires"]:
         return _spot_cache["value"]
     try:
-        response = httpx.get(GOLD_SPOT_URL, timeout=8.0, headers={"Accept": "application/json"})
+        response = httpx.get(GOLD_SPOT_URL, timeout=8.0, headers=_spot_headers)
         response.raise_for_status()
         data = response.json()
         price = data.get("price")
@@ -60,10 +62,25 @@ def spot_quote():
         _spot_cache.update(value=value, expires=now_ts + 60.0)
         return value
     except Exception:
-        cached = _spot_cache["value"]
-        if cached is not None:
-            return {**cached, "status": "stale"}
-        raise HTTPException(503, "QUOTE_UNAVAILABLE")
+        try:
+            backup = httpx.get(GOLD_SPOT_BACKUP_URL, timeout=8.0, headers=_spot_headers)
+            backup.raise_for_status()
+            payload = backup.json()
+            item = next((x for x in payload.get("items", []) if x.get("curr") == "USD"), None)
+            price = item.get("xauPrice") if item else None
+            ts_ms = payload.get("ts")
+            if not isinstance(price, (int, float)) or price <= 0 or not isinstance(ts_ms, (int, float)):
+                raise ValueError("invalid backup quote")
+            updated = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            value = {"symbol": "XAU", "currency": "USD", "price": float(price),
+                     "updatedAt": updated, "source": "GoldPrice.org", "status": "delayed"}
+            _spot_cache.update(value=value, expires=now_ts + 60.0)
+            return value
+        except Exception:
+            cached = _spot_cache["value"]
+            if cached is not None:
+                return {**cached, "status": "stale"}
+            raise HTTPException(503, "QUOTE_UNAVAILABLE")
 
 
 class Input(BaseModel):
