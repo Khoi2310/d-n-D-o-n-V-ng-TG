@@ -82,8 +82,14 @@ async function publicJson(url: string, signal: AbortSignal, fetcher: typeof fetc
   return response.json() as Promise<unknown>;
 }
 export async function fetchSpotQuote(signal: AbortSignal, fetcher = fetch) {
-  const endpoint = fetcher === fetch && API_BASE_URL ? `${API_BASE_URL}/market/spot` : GOLD_QUOTE_URL;
-  return parseSpotQuote(await publicJson(endpoint, signal, fetcher));
+  if (fetcher === fetch && API_BASE_URL) {
+    try {
+      return parseSpotQuote(await publicJson(`${API_BASE_URL}/market/spot`, signal, fetcher));
+    } catch {
+      // Cloud host IPs (e.g. Render) may be blocked upstream; fall back to direct public fetch from browser.
+    }
+  }
+  return parseSpotQuote(await publicJson(GOLD_QUOTE_URL, signal, fetcher));
 }
 export async function fetchExchangeRate(signal: AbortSignal, fetcher = fetch) {
   return parseExchangeRate(await publicJson(FX_QUOTE_URL, signal, fetcher));
